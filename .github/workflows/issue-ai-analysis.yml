@@ -11,7 +11,7 @@ on:
         required: true
         type: number
 jobs:
-  codex-analysis:
+  analyze:
     if: |
       (github.event_name == 'issues' && github.event.action == 'opened') ||
       github.event_name == 'workflow_dispatch' ||
@@ -25,32 +25,150 @@ jobs:
       contents: read
       issues: write
     steps:
-      - name: Analyze issue with Codex
-        id: codex
-        continue-on-error: true
-        uses: MistEO/ai-issue-analysis@codex
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve issue number
+        id: issue
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.issue.number }}" ]; then
+            echo "number=${{ github.event.issue.number }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "number=${{ inputs.issue_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create initial comment
+        id: comment
+        uses: peter-evans/create-or-update-comment@v4
         with:
-          github-token: ${{ secrets.BOT_TOKEN }}
-          codex-api-key: ${{ secrets.CODEX_API_KEY }}
-          codex-base-url: 'https://api.deepseek.com/v1'
-          codex-model: 'deepseek-v4-flash'
-          bot-name: '@MaaArknightsBot'
-          initial-comment-body: |
-            🤖 **MaaBot 正在分析该 Issue...**
+          issue-number: ${{ steps.issue.outputs.number }}
+          token: ${{ secrets.BOT_TOKEN }}
+          body: |
+            🤖 **AI 正在分析该 Issue...**
             
             感谢您的反馈！AI 正在自动分析该问题，预计耗时约 10 分钟。
-          prompt-template: |
-            分析 GitHub Issue {{issue_number}}。把最终结论写到 {{answer_file}}。
-          extra-comment-content: |
-            <!-- Skip all labels -->
-      - name: 查看完整输入输出
-        if: always()
-        env:
-          ISSUE_NUMBER: ${{ steps.codex.outputs.issue-number }}
-          COMMENT_ID: ${{ steps.codex.outputs.comment-id }}
-          COMMENT_URL: ${{ steps.codex.outputs.comment-url }}
+
+      - name: Install Codex CLI
+        run: npm install -g @openai/codex
+
+      - name: Configure Codex for DeepSeek
         run: |
-          echo "issue_number=$ISSUE_NUMBER"
-          echo "comment_id=$COMMENT_ID"
-          echo "comment_url=$COMMENT_URL"
-          echo "(Full codex-output and final-conclusion are available in the uploaded artifacts)"
+          mkdir -p ~/.codex
+          cat > ~/.codex/config.toml << 'EOF'
+          model = "deepseek-v4-flash"
+          model_provider = "custom"
+          
+          [model_providers.custom]
+          name = "DeepSeek"
+          base_url = "https://api.deepseek.com"
+          env_key = "CODEX_API_KEY"
+          wire_api = "chat_completions"
+          supports_websockets = false
+          requires_openai_auth = false
+          EOF
+
+      - name: Run Codex analysis
+        id: codex
+        shell: bash
+        env:
+          CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+          COMMENT_ID: ${{ steps.comment.outputs.comment-id }}
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          mkdir -p .cache
+          OUTPUT_FILE=".cache/codex_output.log"
+          ANSWER_FILE="answer.md"
+          
+          echo "Starting Codex analysis for issue #${ISSUE_NUMBER}..."
+          
+          codex exec --dangerously-bypass-approvals-and-sandbox \
+            "分析 GitHub Issue ${ISSUE_NUMBER} (仓库: ${REPO})。读取 issue 正文和评论，分析问题并给出结论。把最终结论写到 ${ANSWER_FILE}。" \
+            > "$OUTPUT_FILE" 2>&1 &
+          
+          CODEX_PID=$!
+          echo "Codex started with PID $CODEX_PID"
+          
+          LAST_CONTENT=""
+          while true; do
+            sleep 30 &
+            SLEEP_PID=$!
+            wait -n "$CODEX_PID" "$SLEEP_PID" 2>/dev/null || true
+            
+            if ! kill -0 "$CODEX_PID" 2>/dev/null; then
+              kill "$SLEEP_PID" 2>/dev/null || true
+              break
+            fi
+            
+            if [ -f "$OUTPUT_FILE" ]; then
+              CURRENT=$(cat "$OUTPUT_FILE")
+              if [ "$CURRENT" != "$LAST_CONTENT" ] && [ -n "$CURRENT" ]; then
+                TRUNCATED="$CURRENT"
+                if [ "${#TRUNCATED}" -gt 55000 ]; then
+                  TRUNCATED="${TRUNCATED:0:55000}"$'\n\n[truncated]'
+                fi
+                
+                BODY="🤖 **AI 正在分析该 Issue...**
+
+---
+
+<details><summary>点击此处展开分析过程</summary>
+
+\`\`\`text
+${TRUNCATED}
+\`\`\`
+
+</details>
+
+🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})
+<!-- Skip all labels -->"
+
+                echo "$BODY" | jq -Rs '{"body":.}' | \
+                  curl -s -L -X PATCH \
+                    -H "Authorization: token $GITHUB_TOKEN" \
+                    -H "Accept: application/vnd.github.v3+json" \
+                    "https://api.github.com/repos/${REPO}/issues/comments/${COMMENT_ID}" \
+                    -d @-
+                
+                LAST_CONTENT="$CURRENT"
+                echo "Comment updated at $(date)"
+              fi
+            fi
+          done
+          
+          wait "$CODEX_PID"
+          CODEX_EXIT=$?
+          echo "Codex exit code: $CODEX_EXIT"
+
+      - name: Prepare final comment
+        if: always()
+        id: final
+        shell: bash
+        env:
+          ANSWER_FILE: answer.md
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -f "$ANSWER_FILE" ]; then
+            cat "$ANSWER_FILE" > .cache/final_body.txt
+          else
+            echo "分析过程出现错误，请重试。" > .cache/final_body.txt
+          fi
+          
+          cat >> .cache/final_body.txt << EOF
+          
+          ---
+          
+          🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})
+          <!-- Skip all labels -->
+          EOF
+
+      - name: Update comment with result
+        if: always()
+        uses: peter-evans/create-or-update-comment@v4
+        with:
+          comment-id: ${{ steps.comment.outputs.comment-id }}
+          edit-mode: replace
+          token: ${{ secrets.BOT_TOKEN }}
+          body-path: .cache/final_body.txt
