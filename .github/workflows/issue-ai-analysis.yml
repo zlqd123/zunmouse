@@ -55,7 +55,7 @@ jobs:
       - name: Configure Codex for DeepSeek
         run: |
           mkdir -p ~/.codex
-          cat > ~/.codex/config.toml << 'EOF'
+          cat > ~/.codex/config.toml << 'HEREDOC'
           model = "deepseek-v4-flash"
           model_provider = "custom"
           
@@ -66,7 +66,7 @@ jobs:
           wire_api = "chat_completions"
           supports_websockets = false
           requires_openai_auth = false
-          EOF
+          HEREDOC
 
       - name: Run Codex analysis
         id: codex
@@ -149,6 +149,7 @@ ${TRUNCATED}
         env:
           ANSWER_FILE: answer.md
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           if [ -f "$ANSWER_FILE" ]; then
             cat "$ANSWER_FILE" > .cache/final_body.txt
@@ -156,13 +157,11 @@ ${TRUNCATED}
             echo "分析过程出现错误，请重试。" > .cache/final_body.txt
           fi
           
-          cat >> .cache/final_body.txt << EOF
-          
-          ---
-          
-          🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})
-          <!-- Skip all labels -->
-          EOF
+          echo "" >> .cache/final_body.txt
+          echo "---" >> .cache/final_body.txt
+          echo "" >> .cache/final_body.txt
+          echo "🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${RUN_ID})" >> .cache/final_body.txt
+          echo "<!-- Skip all labels -->" >> .cache/final_body.txt
 
       - name: Update comment with result
         if: always()
