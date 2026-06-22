@@ -55,18 +55,17 @@ jobs:
       - name: Configure Codex
         run: |
           mkdir -p ~/.codex
-          cat > ~/.codex/config.toml << 'HEREDOC'
-          model = "${AI_MODEL}"
-          model_provider = "custom"
-          
-          [model_providers.custom]
-          name = "Custom"
-          base_url = "${AI_BASE_URL}"
-          env_key = "CODEX_API_KEY"
-          wire_api = "chat_completions"
-          supports_websockets = false
-          requires_openai_auth = false
-          HEREDOC
+          echo "model = \"$AI_MODEL\"" > ~/.codex/config.toml
+          echo 'model_provider = "custom"' >> ~/.codex/config.toml
+          echo '' >> ~/.codex/config.toml
+          echo '[model_providers.custom]' >> ~/.codex/config.toml
+          echo 'name = "Custom"' >> ~/.codex/config.toml
+          echo "base_url = \"$AI_BASE_URL\"" >> ~/.codex/config.toml
+          echo 'env_key = "CODEX_API_KEY"' >> ~/.codex/config.toml
+          echo 'wire_api = "chat_completions"' >> ~/.codex/config.toml
+          echo 'supports_websockets = false' >> ~/.codex/config.toml
+          echo 'requires_openai_auth = false' >> ~/.codex/config.toml
+          cat ~/.codex/config.toml
         env:
           AI_MODEL: ${{ secrets.AI_MODEL }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
