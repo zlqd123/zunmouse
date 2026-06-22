@@ -109,25 +109,10 @@ jobs:
               if [ "$CURRENT" != "$LAST_CONTENT" ] && [ -n "$CURRENT" ]; then
                 TRUNCATED="$CURRENT"
                 if [ "${#TRUNCATED}" -gt 55000 ]; then
-                  TRUNCATED="${TRUNCATED:0:55000}"$'\n\n[truncated]'
+                  TRUNCATED="${TRUNCATED:0:55000}$'\n\n[truncated]'"
                 fi
                 
-                BODY="🤖 **AI 正在分析该 Issue...**
-
----
-
-<details><summary>点击此处展开分析过程</summary>
-
-\`\`\`text
-${TRUNCATED}
-\`\`\`
-
-</details>
-
-🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})
-<!-- Skip all labels -->"
-
-                echo "$BODY" | jq -Rs '{"body":.}' | \
+                jq -n --arg body "🤖 AI 正在分析该 Issue...\n\n---\n\n<details><summary>点击此处展开分析过程</summary>\n\n\`\`\`text\n${TRUNCATED}\n\`\`\`\n\n</details>\n\n🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})\n<!-- Skip all labels -->" '{"body":$body}' | \
                   curl -s -L -X PATCH \
                     -H "Authorization: token $GITHUB_TOKEN" \
                     -H "Accept: application/vnd.github.v3+json" \
