@@ -52,21 +52,24 @@ jobs:
       - name: Install Codex CLI
         run: npm install -g @openai/codex
 
-      - name: Configure Codex for DeepSeek
+      - name: Configure Codex
         run: |
           mkdir -p ~/.codex
           cat > ~/.codex/config.toml << 'HEREDOC'
-          model = "deepseek-v4-flash"
+          model = "${AI_MODEL}"
           model_provider = "custom"
           
           [model_providers.custom]
-          name = "DeepSeek"
-          base_url = "https://api.deepseek.com"
+          name = "Custom"
+          base_url = "${AI_BASE_URL}"
           env_key = "CODEX_API_KEY"
           wire_api = "chat_completions"
           supports_websockets = false
           requires_openai_auth = false
           HEREDOC
+        env:
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
 
       - name: Run Codex analysis
         id: codex
