@@ -58,7 +58,7 @@ jobs:
         run: pip install openai requests
 
       - name: Run AI analysis
-        shell: python
+        shell: bash
         env:
           AI_API_KEY: ${{ secrets.CODEX_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
