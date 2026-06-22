@@ -49,112 +49,122 @@ jobs:
             
             感谢您的反馈！AI 正在自动分析该问题，预计耗时约 10 分钟。
 
-      - name: Install Codex CLI
-        run: npm install -g @openai/codex
+      - name: Install dependencies
+        run: pip install openai requests
 
-      - name: Configure Codex
-        run: |
-          mkdir -p ~/.codex
-          echo "model = \"$AI_MODEL\"" > ~/.codex/config.toml
-          echo 'model_provider = "custom"' >> ~/.codex/config.toml
-          echo '' >> ~/.codex/config.toml
-          echo '[model_providers.custom]' >> ~/.codex/config.toml
-          echo 'name = "Custom"' >> ~/.codex/config.toml
-          echo "base_url = \"$AI_BASE_URL\"" >> ~/.codex/config.toml
-          echo 'env_key = "CODEX_API_KEY"' >> ~/.codex/config.toml
-          echo 'wire_api = "chat_completions"' >> ~/.codex/config.toml
-          echo 'supports_websockets = false' >> ~/.codex/config.toml
-          echo 'requires_openai_auth = false' >> ~/.codex/config.toml
-          cat ~/.codex/config.toml
+      - name: Run AI analysis
+        id: analyze
+        shell: python
         env:
-          AI_MODEL: ${{ secrets.AI_MODEL }}
+          AI_API_KEY: ${{ secrets.CODEX_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
-
-      - name: Run Codex analysis
-        id: codex
-        shell: bash
-        env:
-          CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
           ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
           COMMENT_ID: ${{ steps.comment.outputs.comment-id }}
           REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-        run: |
-          mkdir -p .cache
-          OUTPUT_FILE=".cache/codex_output.log"
-          ANSWER_FILE="answer.md"
-          
-          echo "Starting Codex analysis for issue #${ISSUE_NUMBER}..."
-          
-          codex exec --dangerously-bypass-approvals-and-sandbox \
-            "分析 GitHub Issue ${ISSUE_NUMBER} (仓库: ${REPO})。读取 issue 正文和评论，分析问题并给出结论。把最终结论写到 ${ANSWER_FILE}。" \
-            > "$OUTPUT_FILE" 2>&1 &
-          
-          CODEX_PID=$!
-          echo "Codex started with PID $CODEX_PID"
-          
-          LAST_CONTENT=""
-          while true; do
-            sleep 30 &
-            SLEEP_PID=$!
-            wait -n "$CODEX_PID" "$SLEEP_PID" 2>/dev/null || true
-            
-            if ! kill -0 "$CODEX_PID" 2>/dev/null; then
-              kill "$SLEEP_PID" 2>/dev/null || true
-              break
-            fi
-            
-            if [ -f "$OUTPUT_FILE" ]; then
-              CURRENT=$(cat "$OUTPUT_FILE")
-              if [ "$CURRENT" != "$LAST_CONTENT" ] && [ -n "$CURRENT" ]; then
-                TRUNCATED="$CURRENT"
-                if [ "${#TRUNCATED}" -gt 55000 ]; then
-                  TRUNCATED="${TRUNCATED:0:55000}$'\n\n[truncated]'"
-                fi
-                
-                jq -n --arg body "🤖 AI 正在分析该 Issue...\n\n---\n\n<details><summary>点击此处展开分析过程</summary>\n\n\`\`\`text\n${TRUNCATED}\n\`\`\`\n\n</details>\n\n🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${{ github.run_id }})\n<!-- Skip all labels -->" '{"body":$body}' | \
-                  curl -s -L -X PATCH \
-                    -H "Authorization: token $GITHUB_TOKEN" \
-                    -H "Accept: application/vnd.github.v3+json" \
-                    "https://api.github.com/repos/${REPO}/issues/comments/${COMMENT_ID}" \
-                    -d @-
-                
-                LAST_CONTENT="$CURRENT"
-                echo "Comment updated at $(date)"
-              fi
-            fi
-          done
-          
-          wait "$CODEX_PID"
-          CODEX_EXIT=$?
-          echo "Codex exit code: $CODEX_EXIT"
-
-      - name: Prepare final comment
-        if: always()
-        id: final
-        shell: bash
-        env:
-          ANSWER_FILE: answer.md
-          REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          if [ -f "$ANSWER_FILE" ]; then
-            cat "$ANSWER_FILE" > .cache/final_body.txt
-          else
-            echo "分析过程出现错误，请重试。" > .cache/final_body.txt
-          fi
+          import os
+          import json
+          import time
+          import requests
+          from openai import OpenAI
           
-          echo "" >> .cache/final_body.txt
-          echo "---" >> .cache/final_body.txt
-          echo "" >> .cache/final_body.txt
-          echo "🔗 [GitHub Action 运行记录](https://github.com/${REPO}/actions/runs/${RUN_ID})" >> .cache/final_body.txt
-          echo "<!-- Skip all labels -->" >> .cache/final_body.txt
+          # Get issue content
+          issue_number = os.environ["ISSUE_NUMBER"]
+          repo = os.environ["REPO"]
+          token = os.environ["GITHUB_TOKEN"]
+          comment_id = os.environ["COMMENT_ID"]
+          run_id = os.environ["RUN_ID"]
+          
+          headers = {
+              "Authorization": f"token {token}",
+              "Accept": "application/vnd.github.v3+json"
+          }
+          
+          # Fetch issue
+          issue_url = f"https://api.github.com/repos/{repo}/issues/{issue_number}"
+          issue_resp = requests.get(issue_url, headers=headers)
+          issue_data = issue_resp.json()
+          
+          issue_title = issue_data.get("title", "")
+          issue_body = issue_data.get("body", "") or ""
+          
+          # Fetch comments
+          comments_url = f"https://api.github.com/repos/{repo}/issues/{issue_number}/comments"
+          comments_resp = requests.get(comments_url, headers=headers)
+          comments_data = comments_resp.json()
+          
+          comments_text = ""
+          for c in comments_data:
+              author = c.get("user", {}).get("login", "unknown")
+              body = c.get("body", "")
+              comments_text += f"\n\n**@{author}:**\n{body}"
+          
+          # Build prompt
+          prompt = f"""你是一个 GitHub Issue 分析助手。请分析以下 Issue 并给出结论。
 
-      - name: Update comment with result
-        if: always()
-        uses: peter-evans/create-or-update-comment@v4
-        with:
-          comment-id: ${{ steps.comment.outputs.comment-id }}
-          edit-mode: replace
-          token: ${{ secrets.BOT_TOKEN }}
-          body-path: .cache/final_body.txt
+## Issue #{issue_number}: {issue_title}
+
+### 正文
+{issue_body}
+
+### 评论
+{comments_text if comments_text else "无评论"}
+
+---
+
+请分析这个 Issue，给出：
+1. 问题摘要
+2. 可能的原因
+3. 建议的解决方案
+
+请用中文回答，格式清晰。"""
+          
+          # Call AI API
+          print(f"Calling AI API: {os.environ['AI_BASE_URL']}")
+          print(f"Model: {os.environ['AI_MODEL']}")
+          
+          client = OpenAI(
+              api_key=os.environ["AI_API_KEY"],
+              base_url=os.environ["AI_BASE_URL"]
+          )
+          
+          response = client.chat.completions.create(
+              model=os.environ["AI_MODEL"],
+              messages=[
+                  {"role": "system", "content": "你是一个专业的 GitHub Issue 分析助手，擅长分析技术问题并给出解决方案。"},
+                  {"role": "user", "content": prompt}
+              ],
+              temperature=0.7,
+              max_tokens=4096
+          )
+          
+          answer = response.choices[0].message.content
+          print(f"AI response length: {len(answer)}")
+          
+          # Update comment with result
+          body = f"""🤖 **AI 分析结果**
+
+---
+
+{answer}
+
+---
+
+🔗 [GitHub Action 运行记录](https://github.com/{repo}/actions/runs/{run_id})
+<!-- Skip all labels -->"""
+          
+          update_url = f"https://api.github.com/repos/{repo}/issues/comments/{comment_id}"
+          update_resp = requests.patch(
+              update_url,
+              headers=headers,
+              json={"body": body}
+          )
+          
+          if update_resp.status_code == 200:
+              print("Comment updated successfully!")
+          else:
+              print(f"Failed to update comment: {update_resp.status_code}")
+              print(update_resp.text)
