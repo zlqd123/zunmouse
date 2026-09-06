@@ -7,9 +7,6 @@
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ---
-100%AI，99.9%屎
-
-![alt text](image.png)
 
 ## ✨ 特性
 
@@ -28,7 +25,7 @@
 ```bash
 # 克隆仓库
 git clone https://github.com/zlqd123/zunmouse
-cd zunmouse
+cd KeyForge
 
 # 编译 Release 版本
 dotnet build -c Release

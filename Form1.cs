@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -58,6 +59,7 @@ namespace MouseKeyboardClicker
             public ComboBox? CbKey { get; set; }
             public NumericUpDown? NumFreq { get; set; }
             public Label? LblHotkeyHint { get; set; }
+            public ComboBox? CmbHotkey { get; set; }
         }
 
         private class KeyAction
@@ -83,9 +85,13 @@ namespace MouseKeyboardClicker
         private Button? btnEmergencyStop;
         private Button? btnSaveConfig;
         private CheckBox? chkSound;
+        private CheckBox? chkPauseHotkeys;
         private ComboBox? cbModifier;
         private Label? lblModifierHint;
         private System.Windows.Forms.Timer? mousePosTimer;
+        private bool hotkeysEnabled = true;
+    private Keys emergencyHotkey = Keys.F1;
+    private ComboBox? cmbEmergencyHotkey;
 
         public Form1()
         {
@@ -111,14 +117,17 @@ namespace MouseKeyboardClicker
                 List<string> parts = new List<string>();
                 parts.Add(currentModifierIndex.ToString());
                 parts.Add(soundEnabled ? "1" : "0");
-                
+                parts.Add(hotkeysEnabled ? "1" : "0");
+                parts.Add(emergencyHotkey.ToString());
+
                 foreach (var action in actions)
                 {
+                    parts.Add(action.HotkeyBase);
                     parts.Add(action.IsClickMode ? "1" : "0");
                     parts.Add(action.KeyValue);
                     parts.Add(action.Frequency.ToString());
                 }
-                
+
                 string data = string.Join("|", parts);
                 File.WriteAllText(CONFIG_FILE, data);
             }
@@ -135,12 +144,20 @@ namespace MouseKeyboardClicker
                 {
                     string data = File.ReadAllText(CONFIG_FILE);
                     string[] parts = data.Split('|');
-                    
-                    if (parts.Length >= 2)
+
+                    // 最新格式: 4 globals + 5*4 actions = 24 parts
+                    // 旧格式: 3 globals + 5*3 actions = 18 parts
+                    // 最旧格式: 2 globals + 5*3 actions = 17 parts
+                    bool isLatestFormat = parts.Length >= 24;
+                    bool isNewFormat = parts.Length >= 18 && !isLatestFormat;
+                    bool isOldFormat = parts.Length >= 17 && !isNewFormat && !isLatestFormat;
+
+                    if (isLatestFormat || isNewFormat || isOldFormat)
                     {
                         currentModifierIndex = int.Parse(parts[0]);
                         soundEnabled = parts[1] == "1";
-                        
+                        hotkeysEnabled = isNewFormat || isLatestFormat ? parts[2] == "1" : true;
+
                         currentModifier = currentModifierIndex switch
                         {
                             0 => ModifierKey.None,
@@ -153,14 +170,33 @@ namespace MouseKeyboardClicker
                             7 => ModifierKey.Ctrl | ModifierKey.Alt | ModifierKey.Shift,
                             _ => ModifierKey.Ctrl
                         };
-                        
-                        int idx = 2;
-                        for (int i = 0; i < actions.Count && idx + 2 < parts.Length; i++)
+
+                        if (isLatestFormat)
                         {
-                            actions[i].IsClickMode = parts[idx] == "1";
-                            actions[i].KeyValue = parts[idx + 1];
-                            actions[i].Frequency = int.Parse(parts[idx + 2]);
-                            idx += 3;
+                            emergencyHotkey = Enum.TryParse<Keys>(parts[3], out var ek) ? ek : Keys.F1;
+                            int idx = 4;
+                            for (int i = 0; i < actions.Count && idx + 3 < parts.Length; i++)
+                            {
+                                actions[i].HotkeyBase = parts[idx];
+                                actions[i].Hotkey = GetKeyboardKeyFromName(parts[idx]);
+                                actions[i].IsClickMode = parts[idx + 1] == "1";
+                                actions[i].KeyValue = parts[idx + 2];
+                                if (int.TryParse(parts[idx + 3], out int freq) && freq >= 1)
+                                    actions[i].Frequency = freq;
+                                idx += 4;
+                            }
+                        }
+                        else
+                        {
+                            int idx = isNewFormat ? 3 : 2;
+                            for (int i = 0; i < actions.Count && idx + 2 < parts.Length; i++)
+                            {
+                                actions[i].IsClickMode = parts[idx] == "1";
+                                actions[i].KeyValue = parts[idx + 1];
+                                if (int.TryParse(parts[idx + 2], out int freq) && freq >= 1)
+                                    actions[i].Frequency = freq;
+                                idx += 3;
+                            }
                         }
                     }
                 }
@@ -174,9 +210,13 @@ namespace MouseKeyboardClicker
         {
             if (chkSound != null)
                 chkSound.Checked = soundEnabled;
+            if (chkPauseHotkeys != null)
+                chkPauseHotkeys.Checked = !hotkeysEnabled;
             if (cbModifier != null)
                 cbModifier.SelectedIndex = currentModifierIndex;
-            
+            if (cmbEmergencyHotkey != null)
+                cmbEmergencyHotkey.SelectedItem = emergencyHotkey.ToString();
+
             for (int i = 0; i < actions.Count; i++)
             {
                 var action = actions[i];
@@ -190,10 +230,12 @@ namespace MouseKeyboardClicker
                     if (controls.CbKey != null)
                         controls.CbKey.SelectedItem = action.KeyValue;
                     if (controls.NumFreq != null)
-                        controls.NumFreq.Value = action.Frequency;
+                        controls.NumFreq.Value = Math.Clamp(action.Frequency, (int)controls.NumFreq.Minimum, (int)controls.NumFreq.Maximum);
+                    if (controls.CmbHotkey != null)
+                        controls.CmbHotkey.SelectedItem = action.HotkeyBase;
                 }
             }
-            
+
             UpdateModifierHint();
         }
 
@@ -240,6 +282,25 @@ namespace MouseKeyboardClicker
                 SaveConfig();
             };
 
+            chkPauseHotkeys = new CheckBox
+            {
+                Text = "暂停热键(游戏模式)",
+                Location = new Point(160, 22),
+                Size = new Size(160, 26),
+                Checked = false,
+                Font = new Font("微软雅黑", 10),
+                ForeColor = Color.DarkRed
+            };
+            chkPauseHotkeys.CheckedChanged += (s, e) =>
+            {
+                hotkeysEnabled = !chkPauseHotkeys.Checked;
+                if (hotkeysEnabled)
+                    RegisterHotkeys();
+                else
+                    UnregisterHotkeys();
+                SaveConfig();
+            };
+
             lblModifierHint = new Label
             {
                 Text = "",
@@ -271,27 +332,68 @@ namespace MouseKeyboardClicker
             btnSaveConfig = new Button
             {
                 Text = "保存配置",
-                Location = new Point(490, 48),
-                Size = new Size(90, 30),
+                Location = new Point(350, 48),
+                Size = new Size(80, 30),
                 BackColor = Color.LightBlue,
                 Font = new Font("微软雅黑", 9, FontStyle.Bold)
             };
             btnSaveConfig.Click += (s, e) => SaveConfig();
 
+            Label lblEmgHotkey = new Label
+            {
+                Text = "紧急热键:",
+                Location = new Point(205, 52),
+                Size = new Size(65, 26),
+                Font = new Font("微软雅黑", 9)
+            };
+
+            cmbEmergencyHotkey = new ComboBox
+            {
+                Location = new Point(270, 50),
+                Size = new Size(70, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("微软雅黑", 9)
+            };
+            foreach (var item in GetHotkeyItems())
+                cmbEmergencyHotkey.Items.Add(item);
+            cmbEmergencyHotkey.SelectedItem = emergencyHotkey.ToString();
+            cmbEmergencyHotkey.SelectedIndexChanged += (s, e) =>
+            {
+                string selected = cmbEmergencyHotkey.SelectedItem?.ToString() ?? "F1";
+                if (!selected.StartsWith("━━━"))
+                {
+                    emergencyHotkey = GetKeyboardKeyFromName(selected);
+                    if (this.IsHandleCreated && hotkeysEnabled)
+                    {
+                        UnregisterHotKey(this.Handle, HOTKEY_EMERGENCY);
+                        if (!RegisterHotKey(this.Handle, HOTKEY_EMERGENCY, GetModifierValue(), (uint)emergencyHotkey))
+                        {
+                            Thread.Sleep(100);
+                            RegisterHotKey(this.Handle, HOTKEY_EMERGENCY, GetModifierValue(), (uint)emergencyHotkey);
+                        }
+                    }
+                    UpdateModifierHint();
+                    SaveConfig();
+                }
+            };
+
             btnEmergencyStop = new Button
             {
-                Text = "关闭所有",
-                Location = new Point(590, 48),
-                Size = new Size(110, 30),
+                Text = "停止所有",
+                Location = new Point(490, 48),
+                Size = new Size(80, 30),
                 BackColor = Color.LightCoral,
                 Font = new Font("微软雅黑", 10, FontStyle.Bold)
             };
             btnEmergencyStop.Click += BtnEmergencyStop_Click;
 
             gbGlobal.Controls.Add(chkSound);
+            gbGlobal.Controls.Add(chkPauseHotkeys);
             gbGlobal.Controls.Add(lblModifierHint);
             gbGlobal.Controls.Add(lblModifier);
             gbGlobal.Controls.Add(cbModifier);
+            gbGlobal.Controls.Add(lblEmgHotkey);
+            gbGlobal.Controls.Add(cmbEmergencyHotkey);
             gbGlobal.Controls.Add(btnSaveConfig);
             gbGlobal.Controls.Add(btnEmergencyStop);
             this.Controls.Add(gbGlobal);
@@ -339,7 +441,7 @@ namespace MouseKeyboardClicker
                 }
             }
             
-            if (this.IsHandleCreated)
+            if (this.IsHandleCreated && hotkeysEnabled)
             {
                 UnregisterHotkeys();
                 RegisterHotkeys();
@@ -349,16 +451,18 @@ namespace MouseKeyboardClicker
         private void UpdateModifierHint()
         {
             if (lblModifierHint == null) return;
-            
+
             string modifierText = GetModifierText();
+            string emgKey = emergencyHotkey.ToString();
+            string actionKeys = string.Join("/", actions.Select(a => a.HotkeyBase));
             string displayText;
             if (string.IsNullOrEmpty(modifierText))
             {
-                displayText = "热键: F6~F10  |  关闭所有: F1";
+                displayText = $"热键: {actionKeys}  |  停止所有: {emgKey}";
             }
             else
             {
-                displayText = $"热键: {modifierText}+F6~F10  |  关闭所有: {modifierText}+F1";
+                displayText = $"热键: {modifierText}+{actionKeys}  |停止所有: {modifierText}+{emgKey}";
             }
             lblModifierHint.Text = displayText;
         }
@@ -384,6 +488,24 @@ namespace MouseKeyboardClicker
         private uint GetModifierValue()
         {
             return (uint)currentModifier;
+        }
+
+        private static string[] GetHotkeyItems()
+        {
+            var items = new List<string>();
+            items.Add("━━━ 功能键 ━━━");
+            for (int i = 1; i <= 12; i++)
+                items.Add($"F{i}");
+            items.Add("━━━ 字母 ━━━");
+            for (char c = 'A'; c <= 'Z'; c++)
+                items.Add(c.ToString());
+            items.Add("━━━ 数字 ━━━");
+            for (int i = 0; i <= 9; i++)
+                items.Add(i.ToString());
+            items.Add("━━━ 方向键 ━━━");
+            items.Add("Left"); items.Add("Right");
+            items.Add("Up"); items.Add("Down");
+            return items.ToArray();
         }
 
         private GroupBox CreateKeyPanel(KeyAction action)
@@ -537,21 +659,53 @@ namespace MouseKeyboardClicker
             panel.Controls.Add(controls.NumFreq);
             panel.Controls.Add(lblFreq);
 
-            controls.LblHotkeyHint = new Label
+            Label lblHotkey = new Label
             {
-                Text = GetHotkeyDisplay(action.HotkeyBase),
+                Text = "热键:",
                 Location = new Point(x + 445, y),
-                Size = new Size(130, 26),
-                Font = new Font("微软雅黑", 10, FontStyle.Bold),
-                ForeColor = Color.DarkRed,
+                Size = new Size(35, 26),
+                Font = new Font("微软雅黑", 10),
                 TextAlign = ContentAlignment.MiddleLeft
             };
-            panel.Controls.Add(controls.LblHotkeyHint);
+            panel.Controls.Add(lblHotkey);
+
+            controls.CmbHotkey = new ComboBox
+            {
+                Location = new Point(x + 480, y - 2),
+                Size = new Size(55, 28),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("微软雅黑", 9)
+            };
+            foreach (var item in GetHotkeyItems())
+                controls.CmbHotkey.Items.Add(item);
+            controls.CmbHotkey.SelectedItem = action.HotkeyBase;
+            controls.CmbHotkey.SelectedIndexChanged += (s, e) =>
+            {
+                string selected = controls.CmbHotkey.SelectedItem?.ToString() ?? "";
+                if (!selected.StartsWith("━━━"))
+                {
+                    action.HotkeyBase = selected;
+                    action.Hotkey = GetKeyboardKeyFromName(selected);
+                    if (this.IsHandleCreated && hotkeysEnabled)
+                    {
+                        int idx = actions.IndexOf(action);
+                        UnregisterHotKey(this.Handle, HOTKEY_BASE + idx);
+                        if (!RegisterHotKey(this.Handle, HOTKEY_BASE + idx, GetModifierValue(), (uint)action.Hotkey))
+                        {
+                            Thread.Sleep(100);
+                            RegisterHotKey(this.Handle, HOTKEY_BASE + idx, GetModifierValue(), (uint)action.Hotkey);
+                        }
+                    }
+                    UpdateModifierHint();
+                    SaveConfig();
+                }
+            };
+            panel.Controls.Add(controls.CmbHotkey);
 
             controls.LblStatus = new Label
             {
                 Text = "● 空闲",
-                Location = new Point(x + 585, y),
+                Location = new Point(x + 545, y),
                 Size = new Size(70, 26),
                 ForeColor = Color.Green,
                 Font = new Font("微软雅黑", 10, FontStyle.Bold),
@@ -562,7 +716,7 @@ namespace MouseKeyboardClicker
             controls.BtnControl = new Button
             {
                 Text = "启动",
-                Location = new Point(x + 660, y - 3),
+                Location = new Point(x + 620, y - 3),
                 Size = new Size(60, 32),
                 BackColor = Color.LightGreen,
                 Font = new Font("微软雅黑", 10, FontStyle.Bold)
@@ -675,40 +829,37 @@ namespace MouseKeyboardClicker
             
             action.CancelToken = new CancellationTokenSource();
             var token = action.CancelToken.Token;
-            bool isMouse = IsMouseKey(action.KeyValue);
-            
+
             if (action.IsClickMode)
             {
                 action.ClickThread = new Thread(() =>
                 {
                     int interval = (int)(1000.0 / action.Frequency);
                     var stopwatch = new Stopwatch();
-                    
+
                     while (!token.IsCancellationRequested)
                     {
                         stopwatch.Restart();
                         try
                         {
-                            this.Invoke(new Action(() =>
+                            bool currentIsMouse = IsMouseKey(action.KeyValue);
+                            if (currentIsMouse)
                             {
-                                if (isMouse)
-                                {
-                                    int btn = action.KeyValue == "右键" ? 1 : action.KeyValue == "中键" ? 2 : 0;
-                                    PerformMouseDown(btn);
-                                    Thread.Sleep(5);
-                                    PerformMouseUp(btn);
-                                }
-                                else
-                                {
-                                    Keys key = GetKeyboardKeyFromName(action.KeyValue);
-                                    PerformKeyDown(key);
-                                    Thread.Sleep(5);
-                                    PerformKeyUp(key);
-                                }
-                            }));
+                                int btn = action.KeyValue == "右键" ? 1 : action.KeyValue == "中键" ? 2 : 0;
+                                PerformMouseDown(btn);
+                                Thread.Sleep(5);
+                                PerformMouseUp(btn);
+                            }
+                            else
+                            {
+                                Keys key = GetKeyboardKeyFromName(action.KeyValue);
+                                PerformKeyDown(key);
+                                Thread.Sleep(5);
+                                PerformKeyUp(key);
+                            }
                         }
                         catch { }
-                        
+
                         int elapsed = (int)stopwatch.ElapsedMilliseconds;
                         int sleepTime = interval - elapsed;
                         if (sleepTime > 0) Thread.Sleep(sleepTime);
@@ -718,7 +869,7 @@ namespace MouseKeyboardClicker
             }
             else
             {
-                if (isMouse)
+                if (IsMouseKey(action.KeyValue))
                 {
                     int btn = action.KeyValue == "右键" ? 1 : action.KeyValue == "中键" ? 2 : 0;
                     PerformMouseDown(btn);
@@ -818,7 +969,8 @@ namespace MouseKeyboardClicker
             mousePosTimer?.Start();
             LoadConfig();
             ApplyConfigToUI();
-            RegisterHotkeys();
+            if (hotkeysEnabled)
+                RegisterHotkeys();
         }
 
         private void Form1_FormClosing(object? sender, FormClosingEventArgs e)
@@ -831,15 +983,25 @@ namespace MouseKeyboardClicker
 
         private void RegisterHotkeys()
         {
+            if (!hotkeysEnabled) return;
+            
             uint modifier = GetModifierValue();
             
-            RegisterHotKey(this.Handle, HOTKEY_EMERGENCY, modifier, (uint)Keys.F1);
+            if (!RegisterHotKey(this.Handle, HOTKEY_EMERGENCY, modifier, (uint)emergencyHotkey))
+            {
+                Thread.Sleep(100);
+                RegisterHotKey(this.Handle, HOTKEY_EMERGENCY, modifier, (uint)emergencyHotkey);
+            }
             
             for (int i = 0; i < actions.Count; i++)
             {
                 var action = actions[i];
                 uint key = (uint)action.Hotkey;
-                RegisterHotKey(this.Handle, HOTKEY_BASE + i, modifier, key);
+                if (!RegisterHotKey(this.Handle, HOTKEY_BASE + i, modifier, key))
+                {
+                    Thread.Sleep(100);
+                    RegisterHotKey(this.Handle, HOTKEY_BASE + i, modifier, key);
+                }
             }
         }
 
